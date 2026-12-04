@@ -1,7 +1,7 @@
 <!-- readme-sync:repo:start -->
-# kitze-secret-box
+# kitze\-secret\-box
 
-Zero-dependency Node.js AES-256-GCM + HKDF-SHA256 sealed secret box (v1.<iv>.<tag>.<ciphertext>), key rotation helpers, and storage-agnostic UserSecretsManager. Wire-compatible with laravel-rust-user-secrets.
+Zero\-dependency Node\.js AES\-256\-GCM \+ HKDF\-SHA256 sealed secret box \(v1\.&lt;iv&gt;\.&lt;tag&gt;\.&lt;ciphertext&gt;\), key rotation helpers, and storage\-agnostic UserSecretsManager\. Wire\-compatible with laravel\-rust\-user\-secrets\.
 <!-- readme-sync:repo:end -->
 
 <!-- readme-sync:header:start -->
