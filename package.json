@@ -1,0 +1,62 @@
+{
+  "name": "@kitze/secret-box",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node.js AES-256-GCM + HKDF-SHA256 sealed secret box (v1.<iv>.<tag>.<ciphertext>), key rotation helpers, and storage-agnostic UserSecretsManager. Wire-compatible with laravel-rust-user-secrets.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Kitze <kristijan.mkd@gmail.com>",
+  "homepage": "https://github.com/kitze/kitze-secret-box",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kitze/kitze-secret-box.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kitze/kitze-secret-box/issues"
+  },
+  "keywords": [
+    "aes-256-gcm",
+    "hkdf",
+    "encryption",
+    "secrets",
+    "byok",
+    "vault",
+    "key-rotation",
+    "zero-dependency",
+    "typescript",
+    "kitze"
+  ],
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
