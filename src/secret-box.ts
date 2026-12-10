@@ -14,6 +14,8 @@ export const SECRET_BOX_KEY_BYTES = 32;
 export const SECRET_BOX_VERSION = "v1";
 
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
+const STRICT_BASE64_KEY_PATTERN =
+  /^(?:[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9_-]+={0,2})$/u;
 const HEX_64_PATTERN = /^[\da-f]{64}$/iu;
 
 export type SecretBoxErrorCode = "AUTHENTICATION" | "CONFIG" | "FORMAT";
@@ -158,9 +160,25 @@ export const decodeSecretBoxKey = (
     ? trimmed.slice("base64:".length)
     : trimmed;
 
+  if (
+    !rawBase64 ||
+    !STRICT_BASE64_KEY_PATTERN.test(rawBase64) ||
+    rawBase64.length % 4 === 1 ||
+    (rawBase64.includes("=") && rawBase64.length % 4 !== 0)
+  ) {
+    throw new SecretBoxError(
+      "CONFIG",
+      "Secret-box key must be valid 64-char hex, base64, base64url, or hkdf:<secret>"
+    );
+  }
+
   const normalized = rawBase64.replaceAll("-", "+").replaceAll("_", "/");
   const key = Buffer.from(normalized, "base64");
-  if (key.byteLength !== SECRET_BOX_KEY_BYTES) {
+  if (
+    key.byteLength !== SECRET_BOX_KEY_BYTES ||
+    normalized.replace(/=+$/u, "") !==
+      key.toString("base64").replace(/=+$/u, "")
+  ) {
     throw new SecretBoxError(
       "CONFIG",
       "Secret-box key must decode to exactly 32 bytes"

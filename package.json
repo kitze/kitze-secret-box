@@ -1,6 +1,6 @@
 {
   "name": "@kitze/secret-box",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency Node.js AES-256-GCM + HKDF-SHA256 sealed secret box (v1.<iv>.<tag>.<ciphertext>), key rotation helpers, and storage-agnostic UserSecretsManager. Wire-compatible with laravel-rust-user-secrets.",
   "type": "module",
   "license": "MIT",

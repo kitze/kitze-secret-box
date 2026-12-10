@@ -119,6 +119,13 @@ describe("secret box", () => {
     ).toBe(true);
 
     expect(() => decodeSecretBoxKey("too-short")).toThrow(SecretBoxError);
+    expect(() => decodeSecretBoxKey(`${b64}!`)).toThrow(SecretBoxError);
+    expect(() => decodeSecretBoxKey(`${b64.slice(0, 20)} ${b64.slice(20)}`)).toThrow(
+      SecretBoxError
+    );
+    expect(() => decodeSecretBoxKey(`"${b64}"`)).toThrow(SecretBoxError);
+    expect(() => decodeSecretBoxKey(`base64:${b64}$`)).toThrow(SecretBoxError);
+    expect(() => decodeSecretBoxKey(`${b64url}==`)).toThrow(SecretBoxError);
     expect(() => createSecretBox(Buffer.alloc(16, 1))).toThrow(SecretBoxError);
     expect(generateSecretBoxKey().byteLength).toBe(32);
   });

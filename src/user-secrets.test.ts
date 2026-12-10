@@ -65,7 +65,7 @@ describe("UserSecretsManager", () => {
       store,
     });
 
-    await manager.set({ kind: "ai:openai", userId: "u1", value: "sk-1111" });
+    await manager.set({ kind: "ai:openai", userId: "u1", value: "sk-live-1111" });
     await manager.set({
       kind: "ai:anthropic",
       userId: "u1",
@@ -76,7 +76,7 @@ describe("UserSecretsManager", () => {
       userId: "u1",
       value: "polar_oat_3333",
     });
-    await manager.set({ kind: "ai:openai", userId: "u2", value: "sk-9999" });
+    await manager.set({ kind: "ai:openai", userId: "u2", value: "sk-live-9999" });
 
     const aiSummaries = await manager.listSummaries("u1", "ai:");
     expect(aiSummaries.map((s) => [s.kind, s.last4])).toEqual([
@@ -229,6 +229,30 @@ describe("UserSecretsManager", () => {
     expect(await manager.listSummaries("u9", "ai:")).toHaveLength(1);
     expect(await manager.delete({ kind: "ai:mistral", userId: "u9" })).toBe(
       true
+    );
+  });
+
+  it("guards computeSecretLast4 on short secrets (< 8 chars) to avoid leaking them", async () => {
+    expect(computeSecretLast4("")).toBe("");
+    expect(computeSecretLast4("a")).toBe("");
+    expect(computeSecretLast4("1234")).toBe("");
+    expect(computeSecretLast4("sk-1111")).toBe("");
+    expect(computeSecretLast4("gsk_7777")).toBe("7777");
+    expect(computeSecretLast4("sk-proj-secret-9876")).toBe("9876");
+
+    const store = createInMemoryUserSecretsStore();
+    const manager = createUserSecretsManager({
+      box: createSecretBox(keyV1),
+      store,
+    });
+    const summary = await manager.set({
+      kind: "pin:short",
+      userId: "u1",
+      value: "123456",
+    });
+    expect(summary.last4).toBe("");
+    expect(await manager.get({ kind: "pin:short", userId: "u1" })).toBe(
+      "123456"
     );
   });
 });

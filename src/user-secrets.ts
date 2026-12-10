@@ -70,10 +70,15 @@ export interface PrismaUserSecretsClient {
   };
 }
 
+export const SECRET_LAST4_MIN_LENGTH = 8;
+
 /**
  * Extracts a safe masked tail (`last4`) suitable for UI display without leaking full secrets.
+ * Returns an empty string when the secret is shorter than 8 characters so half or more of a
+ * short secret is never exposed in metadata summaries.
  */
-export const computeSecretLast4 = (value: string): string => value.slice(-4);
+export const computeSecretLast4 = (value: string): string =>
+  value.length < SECRET_LAST4_MIN_LENGTH ? "" : value.slice(-4);
 
 const isRotatingSecretBox = (
   box: SecretBox | RotatingSecretBox
