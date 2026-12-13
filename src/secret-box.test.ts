@@ -239,4 +239,139 @@ describe("key rotation", () => {
     expect(createSecretBox(key2).decrypt(fresh)).toBe("sk-new");
     expect(envBox.decryptWithMetadata(fresh).needsRotation).toBe(false);
   });
+
+  it("preserves method receiver when wrapping a class-based SecretBox", () => {
+    class ClassSecretBox {
+      #delegate;
+
+      constructor(material: Buffer) {
+        this.#delegate = createSecretBox(material);
+      }
+
+      canDecrypt(sealed: string, aad?: string | Uint8Array): boolean {
+        return this.#delegate.canDecrypt(sealed, aad);
+      }
+
+      decrypt(sealed: string, aad?: string | Uint8Array): string {
+        return this.#delegate.decrypt(sealed, aad);
+      }
+
+      encrypt(plain: string, aad?: string | Uint8Array): string {
+        return this.#delegate.encrypt(plain, aad);
+      }
+    }
+
+    const rotating = createRotatingSecretBox({
+      fallbacks: [new ClassSecretBox(key)],
+      primary: new ClassSecretBox(key2),
+    });
+
+    const sealed = rotating.encrypt("class-secret", "aad-1");
+    expect(rotating.decrypt(sealed, "aad-1")).toBe("class-secret");
+
+    const forced = rotating.rotate(sealed, { aad: "aad-1", force: true });
+    expect(forced.rotated).toBe(true);
+    expect(rotating.decrypt(forced.sealed, "aad-1")).toBe("class-secret");
+  });
+
+  it("propagates CONFIG and non-authentication errors without trying fallback keys", () => {
+    const sealed = createSecretBox(key).encrypt("secret-value");
+
+    let fallbackCalls = 0;
+    const trackingFallback = {
+      canDecrypt: () => false,
+      decrypt: () => {
+        fallbackCalls += 1;
+        return "should-not-run";
+      },
+      encrypt: () => sealed,
+    };
+
+    const configError = new SecretBoxError("CONFIG", "misconfigured KMS");
+    const configFailingBox = createRotatingSecretBox({
+      fallbacks: [trackingFallback],
+      primary: {
+        canDecrypt: () => false,
+        decrypt: () => {
+          throw configError;
+        },
+        encrypt: () => sealed,
+      },
+    });
+
+    expect(() => configFailingBox.decryptWithMetadata(sealed)).toThrow(
+      configError
+    );
+    expect(fallbackCalls).toBe(0);
+
+    const typeError = new TypeError("unexpected runtime failure");
+    const runtimeFailingBox = createRotatingSecretBox({
+      fallbacks: [trackingFallback],
+      primary: {
+        canDecrypt: () => false,
+        decrypt: () => {
+          throw typeError;
+        },
+        encrypt: () => sealed,
+      },
+    });
+
+    expect(() => runtimeFailingBox.decryptWithMetadata(sealed)).toThrow(
+      typeError
+    );
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("preserves rotation metadata when wrapping a nested RotatingSecretBox", () => {
+    const inner = createRotatingSecretBox({
+      fallbacks: [key],
+      primary: key2,
+    });
+    const outer = createRotatingSecretBox({
+      fallbacks: [key3],
+      primary: inner,
+    });
+
+    const sealedWithInnerFallback = createSecretBox(key).encrypt(
+      "nested-secret"
+    );
+    const meta = outer.decryptWithMetadata(sealedWithInnerFallback);
+    expect(meta).toEqual({
+      keyIndex: 0,
+      needsRotation: true,
+      plaintext: "nested-secret",
+    });
+
+    const rotated = outer.rotate(sealedWithInnerFallback);
+    expect(rotated.rotated).toBe(true);
+    expect(createSecretBox(key2).decrypt(rotated.sealed)).toBe("nested-secret");
+    expect(outer.decryptWithMetadata(rotated.sealed).needsRotation).toBe(false);
+  });
+
+  it("accepts NodeJS.ProcessEnv and indexed env interfaces with unrelated named properties", () => {
+    interface CustomProcessEnv {
+      TZ?: string;
+      [key: string]: string | undefined;
+    }
+
+    const customEnv: CustomProcessEnv = {
+      SECRETS_ENCRYPTION_KEY: key.toString("hex"),
+      TZ: "UTC",
+    };
+
+    const fromCustom = createSecretBoxFromEnv(customEnv);
+    expect(fromCustom.decrypt(fromCustom.encrypt("env-ok"))).toBe("env-ok");
+
+    const fromRecord: Readonly<Record<string, string | undefined>> = {
+      APP_KEY: "app-secret-value",
+    };
+    const fromRecordBox = createSecretBoxFromEnv(fromRecord);
+    expect(fromRecordBox.decrypt(fromRecordBox.encrypt("rec-ok"))).toBe(
+      "rec-ok"
+    );
+
+    // Compile-time check for process.env compatibility
+    const acceptProcessEnv = () => createSecretBoxFromEnv(process.env);
+    expect(typeof acceptProcessEnv).toBe("function");
+  });
 });

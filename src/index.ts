@@ -5,6 +5,7 @@ export {
   decodeSecretBoxKey,
   deriveKeyFromSecret,
   generateSecretBoxKey,
+  isRotatingSecretBox,
   isSealedSecret,
   isSecretBoxError,
   resolveSecretBoxKey,
@@ -41,6 +42,7 @@ export {
 export type {
   PrismaUserSecretsClient,
   SetUserSecretInput,
+  UpdateUserSecretIfUnchangedInput,
   UpsertUserSecretRecordInput,
   UserSecretIdentifier,
   UserSecretRecord,

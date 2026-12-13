@@ -359,6 +359,14 @@ const isSecretBoxInstance = (
   typeof value.encrypt === "function" &&
   typeof value.decrypt === "function";
 
+export const isRotatingSecretBox = (
+  box: SecretBox | RotatingSecretBox
+): box is RotatingSecretBox =>
+  "decryptWithMetadata" in box &&
+  typeof box.decryptWithMetadata === "function" &&
+  "rotate" in box &&
+  typeof box.rotate === "function";
+
 const asSecretBox = (
   value: SecretBox | KeyMaterial,
   options?: DeriveKeyOptions
@@ -404,6 +412,14 @@ export const createRotatingSecretBox = ({
         continue;
       }
       try {
+        if (isRotatingSecretBox(candidate)) {
+          const metadata = candidate.decryptWithMetadata(sealed, aad);
+          return {
+            keyIndex: index,
+            needsRotation: index > 0 || metadata.needsRotation,
+            plaintext: metadata.plaintext,
+          };
+        }
         const plaintext = candidate.decrypt(sealed, aad);
         return {
           keyIndex: index,
@@ -411,7 +427,7 @@ export const createRotatingSecretBox = ({
           plaintext,
         };
       } catch (error) {
-        if (isSecretBoxError(error) && error.code === "FORMAT") {
+        if (!isSecretBoxError(error) || error.code !== "AUTHENTICATION") {
           throw error;
         }
         lastError = error;
@@ -455,7 +471,7 @@ export const createRotatingSecretBox = ({
     canDecrypt,
     decrypt,
     decryptWithMetadata,
-    encrypt: primaryBox.encrypt,
+    encrypt: (plain, aad) => primaryBox.encrypt(plain, aad),
     rotate,
   };
 };
@@ -484,7 +500,9 @@ const splitKeyList = (raw: string | undefined): string[] =>
  *    `BETTER_AUTH_SECRET` / `APP_KEY` not already chosen as primary.
  */
 export const createSecretBoxFromEnv = (
-  env: EnvLike = process.env,
+  env:
+    | EnvLike
+    | Readonly<Record<string, string | undefined>> = process.env,
   options: DeriveKeyOptions = {}
 ): RotatingSecretBox => {
   const fallbacks: Buffer[] = [];

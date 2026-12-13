@@ -1,4 +1,8 @@
-import type { RotatingSecretBox, SecretBox } from "./secret-box";
+import {
+  isRotatingSecretBox,
+  type RotatingSecretBox,
+  type SecretBox,
+} from "./secret-box";
 
 export interface UserSecretSummary {
   kind: string;
@@ -24,12 +28,18 @@ export interface UpsertUserSecretRecordInput extends UserSecretIdentifier {
   last4: string;
 }
 
+export interface UpdateUserSecretIfUnchangedInput
+  extends UserSecretIdentifier {
+  ciphertext: string;
+  expectedCiphertext: string;
+}
+
 /**
  * Storage-agnostic persistence interface for per-user encrypted secrets.
  * Unique key is `(userId, kind)`.
  */
 export interface UserSecretsStore {
-  delete: (input: UserSecretIdentifier) => Promise<boolean | void>;
+  delete: (input: UserSecretIdentifier) => Promise<boolean>;
   findUnique: (
     input: UserSecretIdentifier
   ) => Promise<UserSecretRecord | null>;
@@ -37,6 +47,14 @@ export interface UserSecretsStore {
     kindPrefix?: string;
     userId: string;
   }) => Promise<UserSecretSummary[]>;
+  /**
+   * Atomically updates `ciphertext` for `(userId, kind)` only when the stored
+   * ciphertext still equals `expectedCiphertext`. Returns `true` if updated,
+   * or `false` if the row was concurrently modified or deleted.
+   */
+  updateIfUnchanged?: (
+    input: UpdateUserSecretIfUnchangedInput
+  ) => Promise<boolean>;
   upsert: (input: UpsertUserSecretRecordInput) => Promise<UserSecretSummary>;
 }
 
@@ -57,6 +75,10 @@ export interface PrismaUserSecretsClient {
     findUnique: (args: {
       where: { userId_kind: { kind: string; userId: string } };
     }) => Promise<UserSecretRecord | null>;
+    updateMany?: (args: {
+      data: { ciphertext: string };
+      where: { ciphertext: string; kind: string; userId: string };
+    }) => Promise<{ count: number }>;
     upsert: (args: {
       create: {
         ciphertext: string;
@@ -77,16 +99,12 @@ export const SECRET_LAST4_MIN_LENGTH = 8;
  * Returns an empty string when the secret is shorter than 8 characters so half or more of a
  * short secret is never exposed in metadata summaries.
  */
-export const computeSecretLast4 = (value: string): string =>
-  value.length < SECRET_LAST4_MIN_LENGTH ? "" : value.slice(-4);
-
-const isRotatingSecretBox = (
-  box: SecretBox | RotatingSecretBox
-): box is RotatingSecretBox =>
-  "decryptWithMetadata" in box &&
-  typeof box.decryptWithMetadata === "function" &&
-  "rotate" in box &&
-  typeof box.rotate === "function";
+export const computeSecretLast4 = (value: string): string => {
+  const characters = Array.from(value);
+  return characters.length < SECRET_LAST4_MIN_LENGTH
+    ? ""
+    : characters.slice(-4).join("");
+};
 
 export interface UserSecretsManagerOptions {
   /** SecretBox or RotatingSecretBox used for encryption/decryption. */
@@ -146,6 +164,30 @@ export const createUserSecretsManager = ({
     };
   };
 
+  const persistRotation = async (input: {
+    ciphertext: string;
+    expectedCiphertext: string;
+    kind: string;
+    last4: string;
+    userId: string;
+  }): Promise<boolean> => {
+    if (store.updateIfUnchanged) {
+      return store.updateIfUnchanged({
+        ciphertext: input.ciphertext,
+        expectedCiphertext: input.expectedCiphertext,
+        kind: input.kind,
+        userId: input.userId,
+      });
+    }
+    await store.upsert({
+      ciphertext: input.ciphertext,
+      kind: input.kind,
+      last4: input.last4,
+      userId: input.userId,
+    });
+    return true;
+  };
+
   const get = async (input: UserSecretIdentifier): Promise<string | null> => {
     const record = await store.findUnique(input);
     if (!record) {
@@ -156,8 +198,9 @@ export const createUserSecretsManager = ({
       const result = box.decryptWithMetadata(record.ciphertext);
       if (rotateOnRead && result.needsRotation) {
         const rotatedCiphertext = box.encrypt(result.plaintext);
-        await store.upsert({
+        await persistRotation({
           ciphertext: rotatedCiphertext,
+          expectedCiphertext: record.ciphertext,
           kind: input.kind,
           last4: record.last4,
           userId: input.userId,
@@ -169,10 +212,8 @@ export const createUserSecretsManager = ({
     return box.decrypt(record.ciphertext);
   };
 
-  const del = async (input: UserSecretIdentifier): Promise<boolean> => {
-    const result = await store.delete(input);
-    return result ?? true;
-  };
+  const del = (input: UserSecretIdentifier): Promise<boolean> =>
+    store.delete(input);
 
   const listSummaries = async (
     userId: string,
@@ -205,14 +246,16 @@ export const createUserSecretsManager = ({
     if (isRotatingSecretBox(box)) {
       const { rotated, sealed } = box.rotate(record.ciphertext, { force });
       if (rotated) {
-        await store.upsert({
+        const updated = await persistRotation({
           ciphertext: sealed,
+          expectedCiphertext: record.ciphertext,
           kind,
           last4: record.last4,
           userId,
         });
+        return { found: true, rotated: updated };
       }
-      return { found: true, rotated };
+      return { found: true, rotated: false };
     }
 
     if (!force) {
@@ -220,13 +263,14 @@ export const createUserSecretsManager = ({
     }
 
     const plaintext = box.decrypt(record.ciphertext);
-    await store.upsert({
+    const updated = await persistRotation({
       ciphertext: box.encrypt(plaintext),
+      expectedCiphertext: record.ciphertext,
       kind,
       last4: record.last4,
       userId,
     });
-    return { found: true, rotated: true };
+    return { found: true, rotated: updated };
   };
 
   return {
@@ -243,35 +287,60 @@ export const createUserSecretsManager = ({
  */
 export const createPrismaUserSecretsStore = (
   db: PrismaUserSecretsClient
-): UserSecretsStore => ({
-  delete: async ({ kind, userId }) => {
-    const result = await db.userSecret.deleteMany({ where: { kind, userId } });
-    return result.count > 0;
-  },
-  findUnique: ({ kind, userId }) =>
-    db.userSecret.findUnique({ where: { userId_kind: { kind, userId } } }),
-  listSummaries: ({ kindPrefix, userId }) =>
-    db.userSecret.findMany({
-      orderBy: { kind: "asc" },
-      select: { kind: true, last4: true, updatedAt: true },
-      where: {
-        ...(kindPrefix ? { kind: { startsWith: kindPrefix } } : {}),
-        userId,
-      },
-    }),
-  upsert: async ({ ciphertext, kind, last4, userId }) => {
-    const record = await db.userSecret.upsert({
-      create: { ciphertext, kind, last4, userId },
-      update: { ciphertext, last4 },
-      where: { userId_kind: { kind, userId } },
-    });
-    return {
-      kind: record.kind,
-      last4: record.last4,
-      updatedAt: record.updatedAt,
-    };
-  },
-});
+): UserSecretsStore => {
+  const updateMany = db.userSecret.updateMany;
+  return {
+    delete: async ({ kind, userId }) => {
+      const result = await db.userSecret.deleteMany({
+        where: { kind, userId },
+      });
+      return result.count > 0;
+    },
+    findUnique: ({ kind, userId }) =>
+      db.userSecret.findUnique({ where: { userId_kind: { kind, userId } } }),
+    listSummaries: ({ kindPrefix, userId }) =>
+      db.userSecret.findMany({
+        orderBy: { kind: "asc" },
+        select: { kind: true, last4: true, updatedAt: true },
+        where: {
+          ...(kindPrefix ? { kind: { startsWith: kindPrefix } } : {}),
+          userId,
+        },
+      }),
+    ...(typeof updateMany === "function"
+      ? {
+          updateIfUnchanged: async ({
+            ciphertext,
+            expectedCiphertext,
+            kind,
+            userId,
+          }: UpdateUserSecretIfUnchangedInput) => {
+            const result = await updateMany.call(db.userSecret, {
+              data: { ciphertext },
+              where: {
+                ciphertext: expectedCiphertext,
+                kind,
+                userId,
+              },
+            });
+            return result.count > 0;
+          },
+        }
+      : {}),
+    upsert: async ({ ciphertext, kind, last4, userId }) => {
+      const record = await db.userSecret.upsert({
+        create: { ciphertext, kind, last4, userId },
+        update: { ciphertext, last4 },
+        where: { userId_kind: { kind, userId } },
+      });
+      return {
+        kind: record.kind,
+        last4: record.last4,
+        updatedAt: record.updatedAt,
+      };
+    },
+  };
+};
 
 /**
  * In-memory `UserSecretsStore` implementation for tests and local prototyping.
@@ -286,8 +355,12 @@ export const createInMemoryUserSecretsStore = (
     delete: ({ kind, userId }) =>
       Promise.resolve(rows.delete(rowKey(userId, kind))),
     entries: () => rows,
-    findUnique: ({ kind, userId }) =>
-      Promise.resolve(rows.get(rowKey(userId, kind)) ?? null),
+    findUnique: ({ kind, userId }) => {
+      const record = rows.get(rowKey(userId, kind));
+      return Promise.resolve(
+        record ? { ...record, updatedAt: new Date(record.updatedAt) } : null
+      );
+    },
     listSummaries: ({ kindPrefix, userId }) => {
       const prefix = `${userId}\0`;
       const results: UserSecretSummary[] = [];
@@ -301,17 +374,34 @@ export const createInMemoryUserSecretsStore = (
         results.push({
           kind: value.kind,
           last4: value.last4,
-          updatedAt: value.updatedAt,
+          updatedAt: new Date(value.updatedAt),
         });
       }
       results.sort((a, b) => a.kind.localeCompare(b.kind));
       return Promise.resolve(results);
     },
+    updateIfUnchanged: ({ ciphertext, expectedCiphertext, kind, userId }) => {
+      const key = rowKey(userId, kind);
+      const existing = rows.get(key);
+      if (!existing || existing.ciphertext !== expectedCiphertext) {
+        return Promise.resolve(false);
+      }
+      rows.set(key, {
+        ...existing,
+        ciphertext,
+        updatedAt: new Date(now()),
+      });
+      return Promise.resolve(true);
+    },
     upsert: ({ ciphertext, kind, last4, userId }) => {
-      const updatedAt = now();
+      const updatedAt = new Date(now());
       const record: UserSecretRecord = { ciphertext, kind, last4, updatedAt };
       rows.set(rowKey(userId, kind), record);
-      return Promise.resolve({ kind, last4, updatedAt });
+      return Promise.resolve({
+        kind,
+        last4,
+        updatedAt: new Date(updatedAt),
+      });
     },
   };
 };
